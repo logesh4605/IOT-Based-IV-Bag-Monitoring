@@ -1,0 +1,134 @@
+/************* BLYNK *************/
+#define BLYNK_TEMPLATE_ID "TMPL3XSJGd0dQ"
+#define BLYNK_TEMPLATE_NAME "IV Monitoring"
+#define BLYNK_AUTH_TOKEN "YOUR_AUTH_TOKEN"
+
+#define BLYNK_PRINT Serial
+
+#include <WiFi.h>
+#include <BlynkSimpleEsp32.h>
+#include <HardwareSerial.h>
+
+/************* WIFI *************/
+char ssid[] = "YOUR_WIFI";
+char pass[] = "YOUR_PASSWORD";
+
+/************* PINS *************/
+#define GREEN_LED 18
+#define RED_LED 19
+#define BUZZER 23
+#define RELAY 25
+
+/************* GSM *************/
+HardwareSerial sim800(2);
+String phoneNumber = "+91XXXXXXXXXX";
+
+/************* VARIABLES *************/
+float level_ml = 500;
+
+bool sms30_sent = false;
+bool sms0_sent = false;
+
+unsigned long lastEventTime = 0;
+
+/************* SMS *************/
+void sendSMS(String msg) {
+  sim800.println("AT+CMGF=1");
+  delay(500);
+  sim800.println("AT+CMGS=\"" + phoneNumber + "\"");
+  delay(500);
+  sim800.print(msg);
+  sim800.write(26);
+}
+
+/************* SETUP *************/
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(GREEN_LED, OUTPUT);
+  pinMode(RED_LED, OUTPUT);
+  pinMode(BUZZER, OUTPUT);
+  pinMode(RELAY, OUTPUT);
+
+  digitalWrite(RELAY, LOW); // valve ON
+
+  sim800.begin(9600, SERIAL_8N1, 16, 17);
+
+  WiFi.begin(ssid, pass);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(300);
+  }
+
+  Blynk.config(BLYNK_AUTH_TOKEN);
+  Blynk.connect();
+}
+
+/************* LOOP *************/
+void loop() {
+  Blynk.run();
+
+  // 🔥 simulate IV drop
+  level_ml -= 10;
+  if (level_ml < 0) level_ml = 0;
+
+  float percentage = (level_ml / 500.0) * 100.0;
+
+  Serial.print("ML: ");
+  Serial.print(level_ml);
+  Serial.print(" | %: ");
+  Serial.println(percentage);
+
+  Blynk.virtualWrite(V0, level_ml);
+  Blynk.virtualWrite(V1, percentage);
+
+  // 🟢 NORMAL
+  if (percentage > 30) {
+    digitalWrite(GREEN_LED, HIGH);
+    digitalWrite(RED_LED, LOW);
+    digitalWrite(BUZZER, LOW);
+    digitalWrite(RELAY, LOW);
+
+    sms30_sent = false;
+    sms0_sent = false;
+  }
+
+  // 🟡 LOW LEVEL
+  else if (percentage <= 30 && percentage > 0) {
+    digitalWrite(GREEN_LED, HIGH);
+    digitalWrite(RED_LED, HIGH);
+    digitalWrite(RELAY, LOW);
+
+    if (percentage <= 5) {
+      digitalWrite(BUZZER, HIGH);
+    } else {
+      digitalWrite(BUZZER, LOW);
+    }
+
+    if (!sms30_sent && millis() - lastEventTime > 10000) {
+      sendSMS("IV LEVEL LOW");
+      Blynk.logEvent("level_low", "LEVEL BELOW 30%");
+      lastEventTime = millis();
+      sms30_sent = true;
+    }
+  }
+
+  // 🔴 CRITICAL
+  else {
+    digitalWrite(GREEN_LED, LOW);
+    digitalWrite(RED_LED, HIGH);
+    digitalWrite(BUZZER, HIGH);
+    digitalWrite(RELAY, HIGH);
+
+    if (!sms0_sent && millis() - lastEventTime > 10000) {
+      sendSMS("IV EMPTY");
+      Blynk.logEvent("critical_level", "IV EMPTY");
+      lastEventTime = millis();
+      sms0_sent = true;
+    }
+
+    delay(5000);
+    level_ml = 500;
+  }
+
+  delay(2000);
+}
